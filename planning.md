@@ -6,9 +6,19 @@ Content platforms that accept human-authored writing — poems, essays, blog pos
 
 ---
 
+## Architecture
+
+**Submission flow:** A POST /submit request passes through the rate limiter (cheapest check, runs first), then the input validator, then both detection signals in parallel — Signal A (LLM classifier) and Signal B (stylometric heuristics) — whose outputs are fused by the confidence scorer into a single attribution result and confidence score; the label generator maps that score to one of three plain-language variants; and finally both the audit logger and the ContentRecord store write their entries before the response returns to the caller.
+
+**Appeal flow:** A POST /appeal/{content_id} request validates the content_id, captures the creator's reasoning, transitions the ContentRecord status to "under_review," writes an appeal_filed audit entry, and returns an appeal confirmation — no automated re-classification occurs.
+
+See the detailed ASCII diagrams below.
+
+---
+
 ## Architecture Overview
 
-### Architecture Narrative (Action Item 1)
+### Architecture Narrative
 
 A piece of text enters the system through `POST /submit`. The first thing that touches it is the **rate limiter**, which checks the submitting IP against a sliding window counter — if the sender has exceeded the allowed requests per minute, the request is rejected before any AI compute is spent. This is the cheapest layer and runs first.
 
@@ -277,7 +287,7 @@ The threshold is `confidence ≥ 0.70` for a high-confidence label. Below 0.70 t
 | --- | --- | --- |
 | High-confidence AI | `attribution_result == "ai"` and `confidence >= 0.70` | "Our analysis found strong indicators that this content was generated with AI assistance. Confidence: [X]%." |
 | High-confidence Human | `attribution_result == "human"` and `confidence >= 0.70` | "Our analysis found strong indicators that this content was written by a human author. Confidence: [X]%." |
-| Uncertain | `confidence < 0.70` | "Our analysis was inconclusive. This content shows mixed signals — it may have been written by a person, generated with AI assistance, or written in a style that closely resembles AI output. No determination has been made." |
+| Uncertain | `confidence < 0.70` | "Our analysis was inconclusive. This content shows mixed or weak signals — our tools were not confident enough to make a determination. The creator may wish to submit an appeal if this result is unexpected." |
 
 #### Design rationale
 
@@ -431,7 +441,9 @@ status:       str  ("pending")
 
 ---
 
-## False Positive Scenario (Action Item 3)
+## Anticipated Edge Cases
+
+### Edge Case 1 — Structured literary form (e.g., a Petrarchan sonnet)
 
 A poet submits a Petrarchan sonnet — metrically regular iambic pentameter, precise formal diction, minimal expressive punctuation, consistent 10-syllable line structure.
 
@@ -441,7 +453,7 @@ A poet submits a Petrarchan sonnet — metrically regular iambic pentameter, pre
 
 **Confidence scorer:** `combined = 0.6 × 0.65 + 0.4 × 0.72 = 0.39 + 0.288 = 0.678`. Attribution result = "ai". Confidence = `|0.678 − 0.5| × 2 = 0.356`.
 
-**Label:** `confidence = 0.356 < 0.70` → **Uncertain variant** — "Our analysis was inconclusive. This content shows mixed signals — it may have been written by a person, generated with AI assistance, or written in a style that closely resembles AI output. No determination has been made."
+**Label:** `confidence = 0.356 < 0.70` → **Uncertain variant** — "Our analysis was inconclusive. This content shows mixed or weak signals — our tools were not confident enough to make a determination. The creator may wish to submit an appeal if this result is unexpected."
 
 **Creator's path:** The poet files an appeal at `POST /appeal/{content_id}` with reasoning: "I wrote this sonnet by hand over three drafts. The metrically regular structure is a feature of the Petrarchan form, not an indicator of AI generation." Status transitions to "under_review." Audit log captures the appeal alongside the original decision.
 
@@ -449,7 +461,96 @@ A poet submits a Petrarchan sonnet — metrically regular iambic pentameter, pre
 
 ---
 
+### Edge Case 2 — Non-native English speaker writing in English
+
+A writer whose first language is not English submits a personal essay. Because they are writing in their second language, they naturally use:
+
+- Simple, repetitive vocabulary (limited L2 lexicon) → low type-token ratio → AI signal
+- Short, syntactically conservative sentences (avoiding errors) → low sentence length variance → AI signal
+- Minimal expressive punctuation (no em dashes, ellipses, rhetorical fragments) → low punctuation density → AI signal
+
+**Stylometrics:** All three features point AI-like. `stylometric_score ≈ 0.78`.
+
+**LLM classifier:** Reads the simple, careful, grammatically cautious register as AI-generated. Returns `{ result: "ai", confidence: "medium" }` → `llm_score ≈ 0.65`.
+
+**Confidence scorer:** `combined = 0.6 × 0.65 + 0.4 × 0.78 = 0.39 + 0.312 = 0.702`. Attribution result = "ai". Confidence = `|0.702 − 0.5| × 2 = 0.404`.
+
+**Label:** `confidence = 0.404 < 0.70` → Uncertain variant. The system narrowly avoids a confident false positive — but only because the combined score happened to land at 0.70, close to the threshold.
+
+**The risk:** If the essay is longer, more structurally consistent, or the LLM returns "high" instead of "medium" confidence, the combined score crosses 0.85 and triggers a high-confidence AI label on a clearly human piece. This is an equity-relevant failure mode: the stylometric features that correlate with AI output also correlate with writing in an L2.
+
+**What this scenario tells us about design:** The 0.70 confidence threshold provides some protection, but the stylometric signal is structurally biased against L2 writers. There is no fix within the current signal set — this is a known limitation that must be documented, not engineered away. An appeal is the only recourse, but a writer misclassified as AI may not know they can appeal or why they were flagged.
+
+---
+
 ## Open Questions
 
 - [ ] Should `creator_id` be validated against an allowlist, or is any string acceptable? (Authentication is out of scope, but garbage IDs pollute the audit log.)
 - [ ] Should the stylometric signal normalize for genre? A sonnet and a blog post have structurally different baselines.
+
+---
+
+## AI Tool Plan
+
+### M3 — Flask skeleton + Signal B (stylometric heuristics)
+
+**Spec sections to provide:** "Detection signals" (Signal B only), "Content Submission Endpoint" (route design + request/response contract), "Architecture" section (2-sentence narrative + full ASCII submission flow diagram), "Data Model" (ContentRecord schema).
+
+**What to ask the AI tool to generate:**
+
+1. A minimal Flask app with `POST /submit` wired to a stub that validates the request body (text, creator_id, length limit) and returns a hardcoded response shape.
+2. A standalone `compute_stylometric_score(text: str) -> dict` function that computes sentence length variance, type-token ratio, and punctuation density, returns the three sub-scores and a combined `stylometric_score` float (0.0–1.0).
+
+Generate these as two separate prompts. Do not ask for Signal A or the confidence scorer in this step — getting the Flask skeleton and one working signal in isolation is the goal.
+
+**How to verify before wiring into the endpoint:**
+
+Call `compute_stylometric_score()` directly in a Python REPL with three inputs:
+
+- A paragraph of obviously AI-generated text (copy from ChatGPT) → expect `stylometric_score > 0.6`
+- A casual personal paragraph with fragments and expressive punctuation → expect `stylometric_score < 0.4`
+- A formal academic paragraph written by a human → expect `stylometric_score` in the 0.5–0.7 range (ambiguous by design)
+
+If all three produce the same score or the casual text scores higher than the AI text, the normalization is broken.
+
+---
+
+### M4 — Signal A (LLM classifier) + confidence scorer
+
+**Spec sections to provide:** "Detection signals" (Signal A — LLM Classifier, including the JSON output schema and the numeric conversion table), "Uncertainty representation" (the weighted average formula, the confidence = |combined − 0.5| × 2 formula), "Architecture" section (full submission flow diagram with the confidence scorer box labeled), "Data Model" (signal_scores and combined_score fields).
+
+**What to ask the AI tool to generate:**
+
+1. A `classify_with_llm(text: str) -> dict` function that calls the Claude API with a structured system prompt, enables JSON mode, and returns `{ "result": "ai"|"human", "confidence": "high"|"medium"|"low" }`. Include the parse-failure fallback returning `{ "result": "uncertain", "confidence": "low" }`.
+2. A `compute_confidence(llm_result: dict, stylometric_score: float) -> dict` function that converts the LLM categorical confidence to a numeric LLM score, computes the weighted average, derives the attribution result and displayed confidence, and returns the full payload the endpoint will store and return.
+
+**What to check:** Feed the same three test inputs used in M3 through both signals together and verify:
+
+- Clearly AI text: `confidence > 0.70` (should trigger a high-confidence label)
+- Casual human text: `confidence > 0.70` in the human direction (same threshold, other side)
+- Formal human text or ambiguous text: `confidence < 0.70` (should trigger uncertain label)
+
+If clearly AI text only reaches 0.40 confidence, the numeric conversion table or the weights need adjustment before proceeding to M5.
+
+---
+
+### M5 — Label generation + /appeal endpoint + GET /log
+
+**Spec sections to provide:** "Transparency Label" (all three variants with exact text and trigger conditions), "Appeals Workflow" (endpoint design, status transitions, what gets captured), "Audit Log" (full schema, what triggers a new entry), "Architecture" section (both submission and appeal flow diagrams).
+
+**What to ask the AI tool to generate:**
+
+1. A `generate_label(attribution_result: str, confidence: float) -> str` function that implements the threshold logic (`confidence >= 0.70` → high-confidence variant, else uncertain) and injects the confidence percentage into the template text.
+2. The `POST /appeal/{content_id}` endpoint — validation, ContentRecord status update, Appeal record creation, audit log write, response.
+3. The `GET /log` endpoint — returns the in-memory audit log as a JSON array.
+
+**How to verify all three label variants are reachable:**
+
+Call `generate_label()` directly with synthetic inputs:
+
+- `("ai", 0.85)` → should return the high-confidence AI text with "85%"
+- `("human", 0.82)` → should return the high-confidence human text with "82%"
+- `("ai", 0.45)` → should return the uncertain text (confidence below threshold, direction doesn't matter)
+- `("human", 0.69)` → should return the uncertain text (just below threshold)
+
+Verify the appeal flow end-to-end: POST /submit → note content_id → POST /appeal/{content_id} → GET /log and confirm two entries exist (attribution_decision + appeal_filed) and the second entry's payload includes the original attribution result.
