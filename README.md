@@ -593,3 +593,7 @@ I provided the AI tool with the Signal B spec from planning.md: the three featur
 ### Instance 2 — Confidence scorer and LLM integration
 
 I gave the AI the weighted average formula (`0.6 × llm + 0.4 × stylometric`), the categorical-to-numeric conversion table, and the confidence derivation formula (`abs(combined - 0.5) * 2`). The AI generated `classify_with_llm()` and `compute_confidence()`. After wiring both into the submission endpoint and testing with real inputs, I found the original 0.60/0.40 weights caused clearly AI text to reach only ~0.40 confidence — not enough to trigger the high-confidence label. I revised the weights to 0.80/0.20 and updated the conversion table values to better reflect the LLM's discrimination, which resolved the calibration issue. The AI produced structurally correct code; the weights required empirical tuning that couldn't be done before seeing real outputs.
+
+## Demo Video
+
+- [Video](https://youtu.be/kQnPslLzFwI)
