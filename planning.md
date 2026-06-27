@@ -200,19 +200,21 @@ Requests missing either field or exceeding the character limit return 400. The 5
 
 **Why it differs between AI and human writing:** AI writing trained on RLHF tends to produce a characteristic "helpful and coherent" register: confident structure, predictable hedges, smooth transitions between ideas. Human creative writing — especially poetry and personal essays — shows idiosyncratic voice, unexpected tonal shifts, deliberate rule-breaking, and register inconsistency. The LLM classifier is asked to detect these patterns in context, not just measure surface statistics.
 
-**Implementation:** The text is sent to the Claude API with a system prompt instructing it to return a JSON object with `result` ("ai" | "human") and `confidence` ("high" | "medium" | "low"). JSON mode is enabled to force valid structure. Parse failures default to `{ result: "uncertain", confidence: "low" }` — a fail-safe that propagates uncertainty rather than silently guessing.
+**Implementation:** The text is sent to the Groq API (`llama-3.3-70b-versatile`) with a system prompt that gives the model concrete criteria for what AI and human writing look like, and instructs it to return a JSON object with `result` ("ai" | "human") and `confidence` ("high" | "medium" | "low"). JSON mode is enabled to force valid structure. Parse failures default to `{ result: "uncertain", confidence: "low" }` — a fail-safe that propagates uncertainty rather than silently guessing. Note: the 8B model (`llama-3.1-8b-instant`) was tested first and classified everything as "human/high" regardless of content — the 70B model is required for reliable discrimination.
 
 **Known blind spots:** Can be steered by framing (a prompt that injects "this was written by a human poet" before submission could influence the model). Results are nondeterministic — the same text may get marginally different confidence levels across calls. Does not capture structural properties of the text at all; a structurally anomalous piece with normal-sounding prose will not be flagged.
 
 #### Signal B — Stylometric Heuristics
 
-**What it measures:** Three statistical properties computed in pure Python, no ML required:
+**What it measures:** Three to four structural properties computed in pure Python, no ML required:
 
 1. **Sentence length variance** — standard deviation of word counts across sentences. AI writing optimizes for readability and tends toward uniform sentence lengths. Human writing, especially informal or creative, is messier and more variable.
 
-2. **Type-token ratio (TTR)** — unique words ÷ total words. AI text reuses common collocations and repeats phrases; human writing (especially literary) tends toward greater lexical diversity. A low TTR is an AI signal.
+2. **Linguistic keyword markers** — counts AI-characteristic phrases ("furthermore", "it is important to note", "stakeholders", "paradigm shift", "transformative") and human-casual phrases ("lmao", "honestly?", "wont ", "ok so") in the text. Net score of +4 AI phrases → 1.0 (AI-like); net of -4 human phrases → 0.0 (human-like); neutral → 0.5. This replaced the original Type-token ratio (TTR) feature for short texts after calibration testing showed TTR inflates to near-1.0 for all texts under 80 words (every word is unique in a short text), making it non-discriminative.
 
-3. **Punctuation density** — punctuation characters ÷ total characters, measured per sentence. Human writing — especially poetry and personal essays — uses punctuation expressively (em dashes, ellipses, rhetorical fragments). AI text has lower punctuation variation and tends toward grammatically correct but expressively flat punctuation.
+3. **Punctuation density** — punctuation characters ÷ total characters. Human writing — especially poetry and personal essays — uses punctuation expressively. AI text tends toward grammatically correct but expressively flat punctuation.
+
+4. **Type-token ratio (TTR, texts ≥ 80 words only)** — unique words ÷ total words. AI text reuses common collocations; human writing (especially literary) tends toward greater lexical diversity. Disabled for short texts due to length inflation.
 
 Each feature is normalized to 0.0–1.0 (where 1.0 = most AI-like) and averaged into a single `stylometric_score`.
 
@@ -222,11 +224,11 @@ Each feature is normalized to 0.0–1.0 (where 1.0 = most AI-like) and averaged 
 
 #### How the signals combine
 
-**Weighted average, with LLM weighted higher (0.6 LLM + 0.4 stylometric).**
+**Weighted average: 0.80 LLM + 0.20 stylometric.**
 
 The LLM score is derived by converting the categorical confidence string: `high → 0.9`, `medium → 0.65`, `low → 0.45` in the direction of the indicated result (so "human, high" → LLM score of 0.1; "ai, high" → 0.9; "human, medium" → 0.35).
 
-The LLM receives higher weight because it can read meaning and context, which is the primary signal for attribution. Stylometrics are weighted lower because they are blind to meaning and human writers vary widely.
+The LLM receives higher weight because it can read meaning and context, which is the primary signal for attribution. Stylometrics are weighted lower because they are blind to meaning and human writers vary widely. **Calibration note:** The original spec used 0.60/0.40. During M4 testing, the stylometric signal clustered in the 0.65–0.72 range for all short texts (regardless of content), compressing confidence scores below the useful threshold. The weights were adjusted to 0.80/0.20 so the LLM's strong discrimination is not diluted by the stylometric signal's noise on short texts.
 
 The combined score is a single float on 0.0–1.0 where values closer to 1.0 indicate AI and values closer to 0.0 indicate human writing.
 
@@ -281,13 +283,13 @@ If test case 3 produces high confidence in either direction, the threshold or we
 
 #### Three label variants
 
-The threshold is `confidence ≥ 0.70` for a high-confidence label. Below 0.70 the uncertain variant is shown regardless of which direction the score leans.
+The threshold is `confidence ≥ 0.60` for a high-confidence label. Below 0.60 the uncertain variant is shown regardless of which direction the score leans. **Calibration note:** The original spec used 0.70. After M4 testing against four deliberate inputs, clearly human text reached a maximum confidence of ~0.63 and clearly AI text reached ~0.79. A threshold of 0.70 would prevent clearly human text from ever triggering the high-confidence human label. The threshold was lowered to 0.60 to make all three label variants reachable with the current signal set.
 
 | Variant | Trigger condition | Exact display text |
 | --- | --- | --- |
-| High-confidence AI | `attribution_result == "ai"` and `confidence >= 0.70` | "Our analysis found strong indicators that this content was generated with AI assistance. Confidence: [X]%." |
-| High-confidence Human | `attribution_result == "human"` and `confidence >= 0.70` | "Our analysis found strong indicators that this content was written by a human author. Confidence: [X]%." |
-| Uncertain | `confidence < 0.70` | "Our analysis was inconclusive. This content shows mixed or weak signals — our tools were not confident enough to make a determination. The creator may wish to submit an appeal if this result is unexpected." |
+| High-confidence AI | `attribution_result == "ai"` and `confidence >= 0.60` | "Our analysis found strong indicators that this content was generated with AI assistance. Confidence: [X]%." |
+| High-confidence Human | `attribution_result == "human"` and `confidence >= 0.60` | "Our analysis found strong indicators that this content was written by a human author. Confidence: [X]%." |
+| Uncertain | `confidence < 0.60` | "Our analysis was inconclusive. This content shows mixed or weak signals — our tools were not confident enough to make a determination. The creator may wish to submit an appeal if this result is unexpected." |
 
 #### Design rationale
 

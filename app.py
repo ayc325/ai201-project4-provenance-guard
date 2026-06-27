@@ -1,24 +1,27 @@
 import uuid
 from datetime import datetime, timezone
 from flask import Flask, request, jsonify
-from signals import compute_stylometric_score
+from signals import classify_with_llm, compute_stylometric_score, compute_confidence
 
 app = Flask(__name__)
 
 content_records = {}
 audit_log = []
 
+CONFIDENCE_THRESHOLD = 0.60
+
 
 def _label(attribution_result: str, confidence: float) -> str:
-    if confidence >= 0.70:
+    pct = round(confidence * 100)
+    if confidence >= CONFIDENCE_THRESHOLD:
         if attribution_result == "ai":
             return (
                 f"Our analysis found strong indicators that this content was generated "
-                f"with AI assistance. Confidence: {round(confidence * 100)}%."
+                f"with AI assistance. Confidence: {pct}%."
             )
         return (
             f"Our analysis found strong indicators that this content was written by a "
-            f"human author. Confidence: {round(confidence * 100)}%."
+            f"human author. Confidence: {pct}%."
         )
     return (
         "Our analysis was inconclusive. This content shows mixed or weak signals — "
@@ -42,13 +45,17 @@ def submit():
     if len(text) > 5000:
         return jsonify({"error": "Text exceeds 5000 character limit"}), 400
 
-    stylo = compute_stylometric_score(text)
-    stylometric_score = stylo["stylometric_score"]
+    # Signal A: LLM classifier (semantic meaning, tone)
+    llm_result = classify_with_llm(text)
 
-    # M3: single-signal scoring; LLM signal (M4) will be combined via weighted average.
-    combined_score = stylometric_score
-    attribution_result = "ai" if combined_score > 0.5 else "human"
-    confidence = round(abs(combined_score - 0.5) * 2, 4)
+    # Signal B: stylometric heuristics (structural properties)
+    stylo_result = compute_stylometric_score(text)
+
+    # Combine signals into a single confidence score
+    scored = compute_confidence(llm_result, stylo_result["stylometric_score"])
+
+    attribution_result = scored["attribution_result"]
+    confidence = scored["confidence"]
     label = _label(attribution_result, confidence)
 
     content_id = str(uuid.uuid4())
@@ -61,9 +68,12 @@ def submit():
         "status": "analyzed",
         "attribution_result": attribution_result,
         "confidence": confidence,
-        "combined_score": combined_score,
+        "combined_score": scored["combined_score"],
         "label_text": label,
-        "signal_scores": {"stylometric": stylometric_score, "llm": None},
+        "signal_scores": {
+            "llm": scored["llm_score"],
+            "stylometric": scored["stylometric_score"],
+        },
         "created_at": now,
     }
 
@@ -74,8 +84,17 @@ def submit():
         "event_type": "attribution_decision",
         "attribution_result": attribution_result,
         "confidence": confidence,
-        "stylometric_score": stylometric_score,
-        "llm_score": None,
+        "combined_score": scored["combined_score"],
+        "llm_score": scored["llm_score"],
+        "llm_result": llm_result["result"],
+        "llm_confidence": llm_result["confidence"],
+        "stylometric_score": scored["stylometric_score"],
+        "stylometric_detail": {
+            "sentence_len_variance": stylo_result["sentence_len_variance_score"],
+            "keyword": stylo_result["keyword_score"],
+            "punctuation_density": stylo_result["punctuation_density_score"],
+            "type_token_ratio": stylo_result["type_token_ratio_score"],
+        },
         "status": "classified",
         "timestamp": now,
     })
