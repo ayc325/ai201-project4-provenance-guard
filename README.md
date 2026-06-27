@@ -205,6 +205,38 @@ A `confidence` of 0.51 is structurally different from 0.95: the 0.51 case means 
 1. **Signal disagreement** — when the LLM says human and stylometrics say AI, the weighted average lands closer to 0.5, producing a low confidence score.
 2. **Low LLM confidence** — when the LLM returns "medium" or "low", the numeric score is pulled toward 0.5, propagating the model's own uncertainty into the final score.
 
+**Example — high-confidence AI result:**
+
+Input: *"Furthermore, it is important to note that leveraging holistic approaches to stakeholder engagement is transformative for organizational paradigm shifts. In conclusion, robust solutions are essential for sustainable growth."*
+
+```json
+{
+  "attribution_result": "ai",
+  "confidence": 0.7914,
+  "combined_score": 0.8957,
+  "llm_score": 0.9,
+  "stylometric_score": 0.8787
+}
+```
+
+The LLM returned `ai/high` (score 0.90). The stylometric signal found multiple AI keyword markers ("furthermore", "it is important to note", "leveraging", "stakeholders", "transformative") and low sentence length variance, producing a score of 0.88. Both signals agreed strongly → combined score near 1.0 → confidence 0.79 → high-confidence AI label.
+
+**Example — uncertain result (ambiguous literary prose):**
+
+Input: *"The morning light fell across the wooden floor in long diagonals. She sat with her coffee, watching dust motes drift through the air. Outside, a truck rattled past on the cobblestones. She thought about calling her mother. She decided not to."*
+
+```json
+{
+  "attribution_result": "human",
+  "confidence": 0.5588,
+  "combined_score": 0.2206,
+  "llm_score": 0.1,
+  "stylometric_score": 0.7031
+}
+```
+
+The LLM read the specific concrete details and sparse minimalist voice as clearly human (`human/high`, score 0.10). The stylometric signal, however, scored it AI-like (0.70) — short uniform sentences with low variance, no expressive punctuation, no casual human keyword markers. The two signals disagreed sharply; the weighted average landed at 0.22, confidence 0.56, just below the 0.60 threshold → uncertain label. This is the system working as intended: genuine disagreement produces genuine uncertainty rather than a confident wrong answer.
+
 **How scores were validated:** Three deliberate test inputs were used:
 
 - Synthetic AI text with hedging phrases → `confidence` consistently above 0.60, attributed "ai"
@@ -295,40 +327,89 @@ Every attribution decision and appeal is captured as a structured entry. At leas
 
 ### Sample log output
 
+Four entries shown: all three label variants and one appeal. (The full log also contains rate-limit test entries from the 12-request burst test.)
+
 ```json
 [
   {
-    "id": "a1b2c3d4-...",
-    "content_id": "4625e464-...",
+    "id": "f699bc46-3a3e-4e2e-8edc-36aba3bcc1dd",
+    "content_id": "4625e464-a224-4afa-9fce-feb4ab2641ab",
     "event_type": "attribution_decision",
     "payload": {
       "attribution_result": "ai",
-      "confidence": 0.7914,
       "combined_score": 0.8957,
-      "llm_score": 0.9,
-      "llm_result": "ai",
+      "confidence": 0.7914,
+      "creator_id": "test-ai-user",
+      "label_text": "Our analysis found strong indicators that this content was generated with AI assistance. Confidence: 79%.",
       "llm_confidence": "high",
-      "stylometric_score": 0.8787,
+      "llm_result": "ai",
+      "llm_score": 0.9,
       "stylometric_detail": {
-        "sentence_len_variance": 0.8,
         "keyword": 1.0,
-        "punctuation_density": 0.7,
+        "punctuation_density": 0.8312,
+        "sentence_len_variance": 0.8047,
         "type_token_ratio": null
       },
-      "label_text": "Our analysis found strong indicators that this content was generated with AI assistance. Confidence: 79%."
+      "stylometric_score": 0.8787
     },
     "timestamp": "2026-06-27T04:25:40.745975+00:00"
   },
   {
-    "id": "e5f6g7h8-...",
-    "content_id": "4625e464-...",
+    "id": "122e212a-ab10-4749-a460-166de2760c6e",
+    "content_id": "11f8a8a3-6183-4fe2-abf6-396ff3c79fb8",
+    "event_type": "attribution_decision",
+    "payload": {
+      "attribution_result": "human",
+      "combined_score": 0.1856,
+      "confidence": 0.6288,
+      "creator_id": "test-human-user",
+      "label_text": "Our analysis found strong indicators that this content was written by a human author. Confidence: 63%.",
+      "llm_confidence": "high",
+      "llm_result": "human",
+      "llm_score": 0.1,
+      "stylometric_detail": {
+        "keyword": 0.0,
+        "punctuation_density": 0.8847,
+        "sentence_len_variance": 0.699,
+        "type_token_ratio": null
+      },
+      "stylometric_score": 0.5279
+    },
+    "timestamp": "2026-06-27T04:25:40.925915+00:00"
+  },
+  {
+    "id": "c3e2cfd5-98b0-48c4-81b0-26dd75b1728b",
+    "content_id": "fc8fd3f8-cdc5-425c-a1be-4bba2943a5a5",
+    "event_type": "attribution_decision",
+    "payload": {
+      "attribution_result": "human",
+      "combined_score": 0.2206,
+      "confidence": 0.5588,
+      "creator_id": "test-formal-user",
+      "label_text": "Our analysis was inconclusive. This content shows mixed or weak signals — our tools were not confident enough to make a determination. The creator may wish to submit an appeal if this result is unexpected.",
+      "llm_confidence": "high",
+      "llm_result": "human",
+      "llm_score": 0.1,
+      "stylometric_detail": {
+        "keyword": 0.5,
+        "punctuation_density": 0.759,
+        "sentence_len_variance": 0.8503,
+        "type_token_ratio": null
+      },
+      "stylometric_score": 0.7031
+    },
+    "timestamp": "2026-06-27T04:26:06.444975+00:00"
+  },
+  {
+    "id": "de63ae01-4170-4da9-917b-cbdd8cc0bb1f",
+    "content_id": "4625e464-a224-4afa-9fce-feb4ab2641ab",
     "event_type": "appeal_filed",
     "payload": {
-      "appeal_id": "07db6bcd-...",
+      "appeal_id": "07db6bcd-d7dd-41c8-8d39-fe4ac017e9c5",
       "creator_id": "test-ai-user",
-      "reasoning": "I wrote this myself from personal experience.",
       "original_attribution_result": "ai",
-      "original_confidence": 0.7914
+      "original_confidence": 0.7914,
+      "reasoning": "I wrote this myself from personal experience. I am a non-native English speaker and my writing style may appear more formal than typical."
     },
     "timestamp": "2026-06-27T04:26:06.466924+00:00"
   }
@@ -349,6 +430,14 @@ Every attribution decision and appeal is captured as a structured entry. At leas
 
 **Why in-memory storage?** This is a single-process development server. The audit log requirement is that `GET /log` returns at least 3 entries in a running session, not that decisions persist across restarts. A production deployment would use a database or append-only JSONL file.
 
+**What I'd change for a real deployment:**
+
+- *Signal A model:* The Groq-hosted Llama model is free-tier and nondeterministic. For production I'd evaluate fine-tuned classifiers trained specifically on AI-vs-human text (e.g. the OpenAI detector dataset), or at minimum pin a specific model version and run the same text twice and average, to reduce call-to-call variance.
+- *Signal B calibration:* The keyword list is hand-curated and will drift as AI writing styles evolve. A production system would derive these phrase weights from a labeled training corpus and re-evaluate them periodically.
+- *Storage:* Replace the in-memory dict with a database (Postgres or SQLite at minimum) so records survive restarts, can be queried, and support the appeal review workflow that is currently out of scope.
+- *Rate limiting:* Move from in-memory to Redis so limits persist across server restarts and work correctly if multiple processes run behind a load balancer.
+- *Appeals:* Add a human review queue and status transitions beyond "under_review" — the current system captures the appeal but has no path to resolution.
+
 ---
 
 ## Known Limitations
@@ -362,3 +451,23 @@ Every attribution decision and appeal is captured as a structured entry. At leas
 **Nondeterminism** — The LLM signal is nondeterministic; the same text may receive marginally different confidence levels across calls. This is inherent to the model, not a bug.
 
 **No authentication** — The `creator_id` field is a free-form string with no authentication layer. Anyone who knows a `content_id` can file an appeal against it. This is explicitly out of scope for this project.
+
+---
+
+## Spec Reflection
+
+**One way the spec helped:** The seam analysis in planning.md — the table listing every boundary where data crosses between components and what breaks if the types are misaligned — was directly useful during implementation. Specifically, the note that the LLM might return an unexpected confidence string (e.g., "very high") and cause a `KeyError` led me to add a `.get(..., 0.5)` fallback in the score map from the start, rather than discovering it later through a runtime crash. Writing out failure modes before writing code made the error handling deliberate rather than reactive.
+
+**One way the implementation diverged from the spec:** The original spec specified a 0.60/0.40 LLM/stylometric weight split and a 0.70 confidence threshold for high-confidence labels. Both had to be revised after calibration testing. The stylometric signal clustered in the 0.65–0.72 range for all short texts regardless of content, which compressed confidence scores below the threshold — clearly AI text was only reaching ~0.40 confidence with the original weights. The weights were adjusted to 0.80/0.20 and the threshold lowered to 0.60. The spec was right about the architecture; it was wrong about the specific numbers, which could only be discovered empirically. This is a reminder that thresholds and weights in ML-adjacent systems are hypotheses, not decisions — they need to be validated against real inputs before they're treated as correct.
+
+---
+
+## AI Usage
+
+### Instance 1 — Signal B (stylometric heuristics) function
+
+I provided the AI tool with the Signal B spec from planning.md: the three features to compute (sentence length variance, type-token ratio, punctuation density), the normalization approach (0.0–1.0 per feature, averaged), and the data contract (`compute_stylometric_score(text: str) -> dict`). The AI generated a working implementation. I then tested it against three inputs in the Python REPL and found that the type-token ratio feature was inflating to near-1.0 for all texts under 80 words, making it non-discriminative for short poems and excerpts. I overrode this by adding the 80-word gate and replacing TTR as the primary short-text feature with the linguistic keyword marker approach, which was more discriminative across the actual input lengths I was testing.
+
+### Instance 2 — Confidence scorer and LLM integration
+
+I gave the AI the weighted average formula (`0.6 × llm + 0.4 × stylometric`), the categorical-to-numeric conversion table, and the confidence derivation formula (`abs(combined - 0.5) * 2`). The AI generated `classify_with_llm()` and `compute_confidence()`. After wiring both into the submission endpoint and testing with real inputs, I found the original 0.60/0.40 weights caused clearly AI text to reach only ~0.40 confidence — not enough to trigger the high-confidence label. I revised the weights to 0.80/0.20 and updated the conversion table values to better reflect the LLM's discrimination, which resolved the calibration issue. The AI produced structurally correct code; the weights required empirical tuning that couldn't be done before seeing real outputs.
