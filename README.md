@@ -148,6 +148,128 @@ Return the full audit log as a JSON array of audit entries (see Audit Log sectio
 
 ---
 
+## Architecture Overview
+
+A piece of text enters the system through `POST /submit`. The first layer it hits is the **rate limiter**, which checks the submitting IP against a sliding window counter — if the sender has exceeded the allowed requests per minute, the request is rejected before any AI compute is spent. This is the cheapest check and runs first.
+
+If the rate check passes, the text moves to the **multi-signal detection pipeline**, which runs two independent analyses whose outputs are fused:
+
+1. **Signal A — LLM Classifier**: the raw text is sent to the Groq API with a structured system prompt. The model returns `{ "result": "ai"|"human", "confidence": "high"|"medium"|"low" }`. This signal reads semantic meaning, tone, and contextual coherence.
+
+2. **Signal B — Stylometric Heuristics**: three statistical properties are computed in pure Python — sentence length variance, linguistic keyword markers, and punctuation density — and averaged into a single `stylometric_score` (0.0–1.0, where 1.0 = most AI-like).
+
+Both signals are handed to the **confidence scorer**, which converts the LLM's categorical confidence string to a numeric value and applies a weighted average (0.80 LLM + 0.20 stylometric) to produce a `combined_score`. Attribution is "ai" if `combined_score > 0.5`, "human" otherwise. Displayed confidence is `abs(combined_score - 0.5) * 2` — how far the score is from maximum ambiguity.
+
+The **label generator** maps `(attribution_result, confidence)` to one of three plain-language label variants using a 0.60 threshold.
+
+Finally, two writes happen in parallel: the **audit logger** records the full decision payload, and the **ContentRecord** is stored in memory with a unique `content_id`. The endpoint returns `{ content_id, attribution_result, confidence, label }` to the caller.
+
+```text
+SUBMISSION FLOW
+═══════════════
+
+Client
+  │
+  │  POST /submit { text, creator_id }
+  ▼
+┌─────────────────────┐
+│    Rate Limiter     │──── over limit ──────────────► 429 Too Many Requests
+│  (per-IP, 10/min)  │
+└──────────┬──────────┘
+           │ passes
+           ▼
+┌─────────────────────┐
+│   Input Validator   │──── invalid ─────────────────► 400 Bad Request
+│  (length, fields)   │
+└──────────┬──────────┘
+           │ validated text
+     ┌─────┴───────────────────────────┐
+     │                                 │
+     ▼                                 ▼
+┌──────────────────┐       ┌───────────────────────────┐
+│  Signal A:       │       │  Signal B:                │
+│  LLM Classifier  │       │  Stylometric Heuristics   │
+│                  │       │                           │
+│  → result        │       │  → sentence_len_variance  │
+│  → confidence    │       │  → keyword_markers        │
+│  → llm_score     │       │  → punctuation_density    │
+│    (0.0–1.0)     │       │  → stylometric_score      │
+└────────┬─────────┘       └──────────────┬────────────┘
+         │ llm_score                       │ stylometric_score
+         └──────────────┬──────────────────┘
+                        ▼
+           ┌────────────────────────┐
+           │    Confidence Scorer   │
+           │                        │
+           │  combined =            │
+           │    0.80×llm            │
+           │  + 0.20×stylometric    │
+           │                        │
+           │  result = "ai" if      │
+           │    combined > 0.5      │
+           │                        │
+           │  confidence =          │
+           │    |combined−0.5| × 2  │
+           └────────────┬───────────┘
+                        ▼
+              ┌──────────────────┐
+              │  Label Generator │
+              │                  │
+              │  confidence≥0.60 │
+              │   → high-conf    │
+              │  confidence<0.60 │
+              │   → uncertain    │
+              └────────┬─────────┘
+                       │ label_text
+            ┌──────────┴───────────┐
+            ▼                      ▼
+   ┌─────────────────┐   ┌──────────────────────┐
+   │   Audit Logger  │   │  ContentRecord Store  │
+   │  (event_type:   │   │  content_id (UUID)    │
+   │  attribution_   │   │  status: "analyzed"   │
+   │  decision)      │   │  result, confidence   │
+   └─────────────────┘   └──────────────────────┘
+            │
+            ▼
+   Response: { content_id, attribution_result,
+               confidence, label }
+
+
+APPEAL FLOW
+═══════════
+
+Client
+  │
+  │  POST /appeal/{content_id} { creator_id, creator_reasoning }
+  ▼
+┌──────────────────────────┐
+│  Validate content_id     │──── not found ──────────► 404 Not Found
+│  exists in ContentRecord │──── already appealed ───► 409 Conflict
+└────────────┬─────────────┘
+             │ record found
+             ▼
+┌──────────────────────────────────────┐
+│  Update ContentRecord                │
+│  status: "analyzed" → "under_review" │
+└──────────────┬───────────────────────┘
+               │
+     ┌─────────┴──────────┐
+     ▼                    ▼
+┌──────────────────┐  ┌───────────────────────┐
+│   Audit Logger   │  │   Appeal Record Store │
+│  (event_type:    │  │  appeal_id (UUID)     │
+│  appeal_filed)   │  │  content_id           │
+└──────────────────┘  │  creator_id           │
+                      │  reasoning            │
+                      └───────────────────────┘
+             │
+             ▼
+   Response: { appeal_id, content_id,
+               status: "under_review" }
+```
+
+---
+
 ## Detection Pipeline
 
 ### Signal A — LLM Classifier
